@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>جرد الهدايا</title>
+<meta name="theme-color" content="#0f766e">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:#f3f4f6;color:#111827;padding:0 12px 110px}
+h1{font-size:1.3rem;margin:14px 0 2px;text-align:center}
+#status{text-align:center;font-size:.85rem;color:#6b7280;margin-bottom:10px}
+.row{display:flex;align-items:center;gap:8px;background:#fff;border-radius:12px;padding:8px 12px;margin:8px auto;max-width:480px}
+.name{flex:1;font-size:1.05rem}
+button{border:0;border-radius:10px;background:#0f766e;color:#fff;font-size:1.5rem;min-width:48px;height:48px;touch-action:manipulation}
+button.minus{background:#9ca3af}
+button:disabled{opacity:.4}
+input{border:1px solid #d1d5db;border-radius:8px;font-size:1.2rem;height:44px;text-align:center}
+.count{width:66px}
+#total{position:fixed;bottom:0;inset-inline:0;background:#0f766e;color:#fff;text-align:center;font-size:1.4rem;padding:18px;font-weight:bold}
+#login{max-width:320px;margin:30px auto;display:grid;gap:10px}
+#login button{font-size:1.1rem}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<h1>جرد الهدايا المسلّمة</h1>
+<div id="status">جارٍ التحميل…</div>
+<form id="login" hidden>
+  <input id="email" type="email" placeholder="الإيميل" required dir="ltr">
+  <input id="pass" type="password" placeholder="كلمة السر" required dir="ltr">
+  <button>دخول</button>
+</form>
+<main id="list"></main>
+<div id="total">المجموع: <span id="sum">0</span></div>
+<script type="module">
+const firebaseConfig = {apiKey:""};
+
+const GIFTS = [
+  ["phoneHolder","فون هولدر"],["pen","قلم"],["flag","علم"],["hoodie","هودي"],
+  ["bag","كيس"],["backpack","شنتة"],["bracelet","اسوارة"],["keychain","علاقة مفاتيح"],
+  ["mug","فنجان"],["stressBall","ستريس بول"],["cap","طاقية"]
+];
+const $ = id => document.getElementById(id);
+const counts = {};
+const rows = {};
+let change, setValue; // دوال الحفظ (محلي أو سحابي)
+
+function render(){
+  let sum = 0;
+  for (const [id] of GIFTS){
+    const n = counts[id] || 0;
+    sum += n;
+    const r = rows[id];
+    if (document.activeElement !== r.input) r.input.value = n;
+    r.minus.disabled = n <= 0;
+  }
+  $("sum").textContent = sum;
+}
+
+for (const [id,name] of GIFTS){
+  const row = document.createElement("div");
+  row.className = "row";
+  row.innerHTML = `<span class="name">${name}</span>
+    <button class="minus" aria-label="إنقاص ${name}">−</button>
+    <input class="count" type="number" min="0" inputmode="numeric" aria-label="عدد ${name}">
+    <button class="plus" aria-label="زيادة ${name}">+</button>`;
+  const input = row.querySelector("input");
+  const minus = row.querySelector(".minus");
+  rows[id] = { input, minus };
+  minus.onclick = () => { if ((counts[id]||0) > 0) change(id,-1); };
+  row.querySelector(".plus").onclick = () => change(id,1);
+  input.onchange = () => {
+    const n = Math.floor(Number(input.value));
+    if (input.value !== "" && n >= 0) setValue(id,n);
+    input.blur(); render();
+  };
+  input.onblur = render;
+  $("list").appendChild(row);
+}
+
+function localMode(){
+  try { Object.assign(counts, JSON.parse(localStorage.getItem("gifts") || "{}")); } catch {}
+  const save = () => { try { localStorage.setItem("gifts", JSON.stringify(counts)); } catch {} render(); };
+  change = (id,d) => { counts[id] = (counts[id]||0) + d; save(); };
+  setValue = (id,n) => { counts[id] = n; save(); };
+  $("status").textContent = "وضع التجربة: الحفظ على هذا الجهاز فقط";
+  render();
+}
+
+async function cloudMode(){
+  const base = "https://www.gstatic.com/firebasejs/10.12.2/";
+  const [{initializeApp}, A, F] = await Promise.all([
+    import(base+"firebase-app.js"), import(base+"firebase-auth.js"), import(base+"firebase-firestore.js")
+  ]);
+  const app = initializeApp(firebaseConfig);
+  const auth = A.getAuth(app);
+  const db = F.initializeFirestore(app, {
+    localCache: F.persistentLocalCache({ tabManager: F.persistentMultipleTabManager() })
+  });
+  const ref = F.doc(db, "gifts", "counts");
+  const fail = () => $("status").textContent = "تعذّر الحفظ أو القراءة، تأكد من إعدادات Firebase";
+  change = (id,d) => F.setDoc(ref, { [id]: F.increment(d) }, { merge:true }).catch(fail);
+  setValue = (id,n) => F.setDoc(ref, { [id]: n }, { merge:true }).catch(fail);
+
+  $("login").onsubmit = e => {
+    e.preventDefault();
+    A.signInWithEmailAndPassword(auth, $("email").value, $("pass").value)
+      .catch(() => $("status").textContent = "فشل الدخول، تأكد من الإيميل وكلمة السر والنت");
+  };
+
+  let stop;
+  A.onAuthStateChanged(auth, user => {
+    $("login").hidden = !!user;
+    $("list").hidden = $("total").hidden = !user;
+    stop?.();
+    if (!user) { $("status").textContent = "سجّل الدخول"; return; }
+    stop = F.onSnapshot(ref, { includeMetadataChanges:true }, snap => {
+      for (const [id] of GIFTS) counts[id] = snap.data()?.[id] || 0;
+      $("status").textContent = snap.metadata.hasPendingWrites ? "⏳ بانتظار المزامنة"
+        : snap.metadata.fromCache ? "📴 بدون اتصال" : "✅ متزامن";
+      render();
+    }, fail);
+  });
+}
+
+if (firebaseConfig.apiKey) {
+  $("list").hidden = $("total").hidden = true;
+  cloudMode().catch(() => $("status").textContent = "تعذّر الاتصال بـ Firebase، تأكد من النت");
+} else localMode();
+
+</script>
+</body>
+</html>
